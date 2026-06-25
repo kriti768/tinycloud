@@ -79,17 +79,29 @@ export default function App() {
   // SVG Chart data: store rolling RPS count
   const [rpsHistory, setRpsHistory] = useState<number[]>(Array(20).fill(0));
   const rpsCountRef = useRef<number>(0);
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
+
+  // Buffered Telemetry References to throttle UI rendering under high throughput
+  const pendingLogsRef = useRef<LogEvent[]>([]);
+  const pendingGeoRef = useRef<Record<string, number>>({});
+  const pendingMetricsCountRef = useRef<{ total: number; blocked: number; error: number; success: number }>({
+    total: 0,
+    blocked: 0,
+    error: 0,
+    success: 0,
+  });
 
   const socketRef = useRef<WebSocket | null>(null);
   const simIntervalRef = useRef<any>(null);
   const logTerminalEndRef = useRef<HTMLDivElement | null>(null);
+  const terminalRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-scroll terminal
+  // Auto-scroll terminal container directly without scrolling the browser window
   useEffect(() => {
-    if (logTerminalEndRef.current) {
-      logTerminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    if (autoScroll && terminalRef.current) {
+      terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, autoScroll]);
 
   // Connect to WebSocket Server
   useEffect(() => {
@@ -97,23 +109,62 @@ export default function App() {
     
     // Timer to calculate sliding window RPS for the graph (runs every 1s)
     const rpsTimer = setInterval(() => {
+      const currentRps = rpsCountRef.current;
+      rpsCountRef.current = 0; // Safe reset outside of state callback to prevent strict-mode double-resets
       setRpsHistory((prev) => {
-        const next = [...prev.slice(1), rpsCountRef.current];
-        rpsCountRef.current = 0; // Reset counter for next second
+        const next = [...prev.slice(1), currentRps];
+        console.log("RPS timer tick. Current count:", currentRps, "History:", next);
         return next;
       });
     }, 1000);
 
+    // Flush timer to update state at a throttled rate (5 updates per second max)
+    const flushTimer = setInterval(() => {
+      // 1. Flush Logs
+      if (pendingLogsRef.current.length > 0) {
+        const newLogs = [...pendingLogsRef.current];
+        pendingLogsRef.current = [];
+        setLogs((prev) => [...prev, ...newLogs].slice(-99)); // keep last 100 logs
+      }
+
+      // 2. Flush Geo Distribution
+      const geoUpdates = { ...pendingGeoRef.current };
+      if (Object.keys(geoUpdates).length > 0) {
+        pendingGeoRef.current = {};
+        setGeoDistribution((prev) => {
+          const next = { ...prev };
+          for (const [country, count] of Object.entries(geoUpdates)) {
+            next[country] = (next[country] || 0) + count;
+          }
+          return next;
+        });
+      }
+
+      // 3. Flush Metrics
+      const metricUpdates = { ...pendingMetricsCountRef.current };
+      if (metricUpdates.total > 0) {
+        pendingMetricsCountRef.current = { total: 0, blocked: 0, error: 0, success: 0 };
+        setMetrics((prev) => ({
+          total_requests: prev.total_requests + metricUpdates.total,
+          blocked_requests: prev.blocked_requests + metricUpdates.blocked,
+          error_requests: prev.error_requests + metricUpdates.error,
+          success_requests: prev.success_requests + metricUpdates.success,
+          total_threats: prev.total_threats
+        }));
+      }
+    }, 200);
+
     return () => {
       if (socketRef.current) socketRef.current.close();
       clearInterval(rpsTimer);
+      clearInterval(flushTimer);
       stopSimulation();
     };
   }, []);
 
   const connectWS = () => {
     setWsStatus('connecting');
-    const ws = new WebSocket('ws://localhost:8081/ws');
+    const ws = new WebSocket('ws://127.0.0.1:8081/ws');
     socketRef.current = ws;
 
     ws.onopen = () => {
@@ -127,49 +178,54 @@ export default function App() {
     };
 
     ws.onmessage = (event) => {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'init_stats') {
-        setMetrics(msg.data);
-        if (msg.data.geo_distribution) {
-          setGeoDistribution(msg.data.geo_distribution);
+      const rawData = event.data as string;
+      const lines = rawData.split('\n');
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.type === 'init_stats') {
+            setMetrics(msg.data);
+            if (msg.data.geo_distribution) {
+              setGeoDistribution(msg.data.geo_distribution);
+            }
+            console.log("Telemetry initial stats loaded:", msg.data);
+          } else if (msg.type === 'feed') {
+            const logData = msg.data as LogEvent;
+            // Increment rps count
+            rpsCountRef.current += 1;
+
+            // Push to throttled telemetry buffers instead of direct state updates
+            pendingLogsRef.current.push(logData);
+            
+            const isBlocked = logData.blocked;
+            const isErr = logData.status >= 400 && logData.status !== 429 && logData.status !== 403;
+            
+            pendingMetricsCountRef.current.total += 1;
+            if (isBlocked) pendingMetricsCountRef.current.blocked += 1;
+            else if (isErr) pendingMetricsCountRef.current.error += 1;
+            else pendingMetricsCountRef.current.success += 1;
+
+            pendingGeoRef.current[logData.country] = (pendingGeoRef.current[logData.country] || 0) + 1;
+
+          } else if (msg.type === 'alert') {
+            const alertData = msg.data as SecurityAlert;
+            console.log("Security WAF Intrusion Alert:", alertData);
+            setAlerts((prev) => [alertData, ...prev.slice(0, 49)]); // keep last 50 alerts
+            
+            // Trigger red warning overlay flash on the dashboard
+            setIsAlertFlashing(true);
+            setTimeout(() => setIsAlertFlashing(false), 800);
+
+            setMetrics((prev) => ({
+              ...prev,
+              total_threats: prev.total_threats + 1,
+              blocked_requests: prev.blocked_requests + 1
+            }));
+          }
+        } catch (e) {
+          console.error("Failed to parse websocket message line:", line, e);
         }
-      } else if (msg.type === 'feed') {
-        const logData = msg.data as LogEvent;
-        // Increment rps count
-        rpsCountRef.current += 1;
-
-        setLogs((prev) => [...prev.slice(-99), logData]); // keep last 100 logs
-        setMetrics((prev) => {
-          const isBlocked = logData.blocked;
-          const isErr = logData.status >= 400 && logData.status !== 429 && logData.status !== 403;
-          return {
-            total_requests: prev.total_requests + 1,
-            blocked_requests: prev.blocked_requests + (isBlocked ? 1 : 0),
-            error_requests: prev.error_requests + (isErr ? 1 : 0),
-            success_requests: prev.success_requests + (!isBlocked && !isErr ? 1 : 0),
-            total_threats: prev.total_threats
-          };
-        });
-
-        // Update Geo distribution
-        setGeoDistribution((prev) => ({
-          ...prev,
-          [logData.country]: (prev[logData.country] || 0) + 1
-        }));
-
-      } else if (msg.type === 'alert') {
-        const alertData = msg.data as SecurityAlert;
-        setAlerts((prev) => [alertData, ...prev.slice(0, 49)]); // keep last 50 alerts
-        
-        // Trigger red warning overlay flash on the dashboard
-        setIsAlertFlashing(true);
-        setTimeout(() => setIsAlertFlashing(false), 800);
-
-        setMetrics((prev) => ({
-          ...prev,
-          total_threats: prev.total_threats + 1,
-          blocked_requests: prev.blocked_requests + 1
-        }));
       }
     };
   };
@@ -179,7 +235,7 @@ export default function App() {
     setIsUpdatingConfig(true);
     setConfigToast(null);
     try {
-      const res = await fetch('http://localhost:8080/api/config', {
+      const res = await fetch('http://127.0.0.1:8080/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ capacity, refill_rate: refillRate }),
@@ -207,6 +263,7 @@ export default function App() {
     // Random IP generator for simulations to show distinct clients
     const getRandomIP = () => {
       if (type === 'sqli') return '192.168.10.99'; // static IP to see WAF ban happen on one IP
+      if (type === 'ddos') return '192.168.20.55'; // static IP to trigger Token Bucket rate limits
       const octet1 = Math.floor(Math.random() * 220) + 1;
       const octet2 = Math.floor(Math.random() * 254);
       return `${octet1}.15.89.${octet2}`;
@@ -216,16 +273,19 @@ export default function App() {
     if (type === 'ddos') intervalMs = 25; // DDoS: 40 reqs/s
     if (type === 'sqli') intervalMs = 1200; // Attack logs: slow & targeted
 
-    simIntervalRef.current = setInterval(async () => {
+    // Use recursive setTimeout loop to add natural variations in RPS throughput graph
+    const runTick = async () => {
+      if (!simIntervalRef.current) return;
+
       setSimCounter((c) => c + 1);
       const ip = getRandomIP();
 
-      let url = `http://localhost:8080${endpoints[Math.floor(Math.random() * endpoints.length)]}`;
+      let url = `http://127.0.0.1:8080${endpoints[Math.floor(Math.random() * endpoints.length)]}`;
       let method = 'GET';
       let body: string | undefined = undefined;
 
       if (type === 'sqli') {
-        url = 'http://localhost:8080/api/login';
+        url = 'http://127.0.0.1:8080/api/login';
         method = 'POST';
         const payloads = [
           JSON.stringify({ username: "admin", password: "' OR '1'='1" }),
@@ -234,29 +294,47 @@ export default function App() {
         ];
         body = payloads[Math.floor(Math.random() * payloads.length)];
       } else if (Math.random() > 0.7) {
-        // Mix in POST requests
         method = 'POST';
         body = JSON.stringify({ amount: 99.99, product_id: 102 });
       }
 
-      try {
-        await fetch(url, {
-          method,
-          headers: { 
-            'Content-Type': 'application/json',
-            'X-Forwarded-For': ip
-          },
-          body
-        });
-      } catch (err) {
-        // fetch fails are expected if browser blocks rate-limited network pipelines or proxy is down
+      // Clean fetch options, explicitly omitting body on GET requests to prevent browser TypeError aborts
+      const options: RequestInit = {
+        method,
+        headers: { 
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ip
+        }
+      };
+      if (method !== 'GET' && body) {
+        options.body = body;
       }
-    }, intervalMs);
+
+      // Fire fetch asynchronously in a try-catch block to guarantee the loop survives any unexpected network exceptions
+      try {
+        fetch(url, options).catch(() => {});
+      } catch (err) {
+        console.log("Fetch call syntax warning:", err);
+      }
+
+      // Calculate randomized delay (40% jitter variance)
+      let nextJitter = intervalMs * 0.4;
+      let nextDelay = intervalMs + (Math.random() * nextJitter * 2 - nextJitter);
+
+      // Re-schedule next execution loop
+      if (simIntervalRef.current) {
+        simIntervalRef.current = setTimeout(runTick, Math.max(5, nextDelay));
+      }
+    };
+
+    // Set non-null dummy value to activate the loop, then start first execution
+    simIntervalRef.current = setTimeout(runTick, intervalMs);
   };
 
   const stopSimulation = () => {
     if (simIntervalRef.current) {
-      clearInterval(simIntervalRef.current);
+      clearTimeout(simIntervalRef.current);
+      simIntervalRef.current = null;
     }
     setSimType(null);
   };
@@ -516,12 +594,22 @@ export default function App() {
             </div>
           </div>
 
-          {/* General Log Feed Terminal */}
           <div className="panel">
-            <h2 className="panel-title">
-              <Terminal size={18} color="var(--color-cyan)" /> Live Gateway Access Logs (Kafka-backed)
-            </h2>
-            <div className="terminal-container">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+              <h2 className="panel-title" style={{ margin: 0 }}>
+                <Terminal size={18} color="var(--color-cyan)" /> Live Gateway Access Logs (Kafka-backed)
+              </h2>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.75rem', color: 'var(--color-text-secondary)', cursor: 'pointer', userSelect: 'none' }}>
+                <input 
+                  type="checkbox" 
+                  checked={autoScroll} 
+                  onChange={(e) => setAutoScroll(e.target.checked)} 
+                  style={{ accentColor: 'var(--color-cyan)', cursor: 'pointer' }}
+                />
+                Auto-scroll
+              </label>
+            </div>
+            <div className="terminal-container" ref={terminalRef}>
               {logs.length === 0 ? (
                 <div style={{ color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
                   <Database size={32} style={{ opacity: 0.2, marginBottom: '0.5rem' }} />
@@ -542,7 +630,6 @@ export default function App() {
                   </div>
                 ))
               )}
-              <div ref={logTerminalEndRef} />
             </div>
           </div>
 

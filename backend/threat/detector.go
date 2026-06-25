@@ -34,8 +34,8 @@ type Detector struct {
 }
 
 func NewDetector(brokers []string, topic string, rClient *redis.Client) *Detector {
-	// Standard rules for common web attacks
-	sqliPattern := `(?i)('|"|;|\-\-|union|select|insert|update|delete|drop|alter|or\s+1\s*=\s*1|and\s+1\s*=\s*1)`
+	// Standard rules for common web attacks (refined to avoid false positives on raw JSON quotes)
+	sqliPattern := `(?i)(union\s+select|select\s+.*\s+from|insert\s+into|delete\s+from|drop\s+table|alter\s+table|or\s+1\s*=\s*1|and\s+1\s*=\s*1|'\s*(or|and)\s*|"\s*(or|and)\s*|--|;|/\*|\*/)`
 	pathPattern := `(?i)(\.\./|\.\.\\|\%2e\%2e\%2f|\%2e\%2e\/|\%2e\%2e\\)`
 
 	r := kafka.NewReader(kafka.ReaderConfig{

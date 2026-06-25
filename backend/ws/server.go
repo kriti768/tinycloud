@@ -59,8 +59,8 @@ func (h *Hub) Run() {
 			h.mutex.Unlock()
 			log.Printf("New WebSocket client connected. Active connections: %d", len(h.clients))
 			
-			// Send initial metrics dump on connect so the UI initializes instantly
-			go h.sendInitialStats(client)
+			// Send initial metrics dump on connect synchronously to avoid closed channel race condition
+			h.sendInitialStats(client)
 
 		case client := <-h.unregister:
 			h.mutex.Lock()
@@ -217,7 +217,7 @@ func ServeWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
 	client := &Client{
 		hub:  hub,
 		conn: conn,
-		send: make(chan []byte, 256),
+		send: make(chan []byte, 2048),
 	}
 
 	hub.register <- client
