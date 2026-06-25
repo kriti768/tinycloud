@@ -85,6 +85,8 @@ func (d *Detector) Start() {
 				continue
 			}
 
+			log.Printf("[Threat Detector] Consumed log event from Kafka: Path=%s, IP=%s, Blocked=%v, Payload=%s", event.Path, event.IP, event.Blocked, event.Payload)
+
 			// Do not re-evaluate already blocked requests
 			if event.Blocked {
 				continue
@@ -163,6 +165,8 @@ func (d *Detector) triggerBlock(ctx context.Context, event gateway.LogEvent, thr
 	// Publish to Redis channel for websocket streamer
 	pipe := d.redisClient.Pipeline()
 	pipe.Publish(ctx, "telemetry:alerts", rawJSON)
+	pipe.LPush(ctx, "metrics:alerts_history", rawJSON)
+	pipe.LTrim(ctx, "metrics:alerts_history", 0, 19) // Keep last 20 alerts
 	pipe.Incr(ctx, "metrics:total_threats_blocked")
 	pipe.ZIncrBy(ctx, "metrics:threats_geo_distribution", 1, event.Country)
 	_, _ = pipe.Exec(ctx)

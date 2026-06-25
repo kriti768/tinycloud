@@ -127,11 +127,22 @@ func (h *Hub) sendInitialStats(client *Client) {
 	}
 	geoJSON += "}"
 
+	// Fetch recent alerts history from Redis
+	alertsList, _ := h.redisClient.LRange(ctx, "metrics:alerts_history", 0, -1).Result()
+	alertsJSON := "["
+	for i, alert := range alertsList {
+		alertsJSON += alert
+		if i < len(alertsList)-1 {
+			alertsJSON += ","
+		}
+	}
+	alertsJSON += "]"
+
 	// Assemble the initial stats response
 	statsJSON := []byte(
 		fmt.Sprintf(
-			`{"type":"init_stats","data":{"total_requests":%d,"blocked_requests":%d,"error_requests":%d,"success_requests":%d,"total_threats":%d,"geo_distribution":%s}}`,
-			totalReqs, blockedReqs, errorReqs, successReqs, totalThreats, geoJSON,
+			`{"type":"init_stats","data":{"total_requests":%d,"blocked_requests":%d,"error_requests":%d,"success_requests":%d,"total_threats":%d,"geo_distribution":%s,"alerts_history":%s}}`,
+			totalReqs, blockedReqs, errorReqs, successReqs, totalThreats, geoJSON, alertsJSON,
 		),
 	)
 

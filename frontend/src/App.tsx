@@ -213,6 +213,9 @@ export default function App() {
             if (msg.data.geo_distribution) {
               setGeoDistribution(msg.data.geo_distribution);
             }
+            if (msg.data.alerts_history) {
+              setAlerts(msg.data.alerts_history);
+            }
             console.log("Telemetry initial stats loaded:", msg.data);
           } else if (msg.type === 'feed') {
             const logData = msg.data as LogEvent;
