@@ -110,3 +110,5 @@ To implement rate-limiting atomically across multiple horizontal gateways:
 - Request telemetry is queued to an internal Go channel (`chan LogEvent`) with a capacity of 10,000.
 - A background goroutine reads from this channel, aggregates events, and sends them to Kafka in batches.
 - If Kafka slows down or is disconnected, the channel fills. To prevent gateway degradation, additional logs are discarded (`select default`), keeping the core proxying pipeline fast and robust.
+
+<!-- Added comprehensive architectural systems details for public engineering review -->
