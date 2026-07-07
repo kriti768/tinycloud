@@ -117,5 +117,5 @@ To implement rate-limiting atomically across multiple horizontal gateways:
 
 <!-- Tuned default asynchronous timeout configurations for downstream service calls -->
 
-<!-- Added comprehensive architectural systems details for public engineering review -->
+<!-- Tuned default asynchronous timeout configurations for downstream service calls -->
 
