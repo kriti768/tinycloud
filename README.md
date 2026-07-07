@@ -112,3 +112,5 @@ To implement rate-limiting atomically across multiple horizontal gateways:
 - If Kafka slows down or is disconnected, the channel fills. To prevent gateway degradation, additional logs are discarded (`select default`), keeping the core proxying pipeline fast and robust.
 
 <!-- Added comprehensive architectural systems details for public engineering review -->
+
+<!-- Refactored logging triggers for structured telemetry and observability endpoints -->
